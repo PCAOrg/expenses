@@ -16,6 +16,18 @@ const START = {
   accounts: ['Cash', 'Bank account', 'Debit or credit card', 'Mobile wallet']
 };
 const SAVING_NAME = 'Savings and investments';
+const START_SUBS = { 'Personal and lifestyle': ['Active sport, fitness', 'Visits to family and friends', 'Books, audio, subscriptions',
+  'Gifts', 'Culture, sport events', 'Hobbies', 'Holiday, trips, hotels', 'Life events and birthdays', 'Shopping and clothing',
+  'TV, streaming', 'Wellness, beauty'] };
+const mkSubs = name => (START_SUBS[name] || []).map(n => ({ id: uid(), name: n, hidden: false }));
+function migrate(d) {
+  if (!d) return d;
+  if (!d.version || d.version < 2) {
+    d.settings.headers.forEach(h => { if (!h.subs) h.subs = (h.kind === 'personal' && h.type === 'expense') ? mkSubs(h.name) : []; });
+    d.version = 2;
+  }
+  return d;
+}
 const KEY = 'myexpenses_data_v1';
 
 // ---------- Small helpers ----------
@@ -45,7 +57,7 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.ad
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 1800); }
 
 // ---------- Data storage ----------
-let D = load();
+let D = migrate(load()); if (D) localStorage.setItem(KEY, JSON.stringify(D));
 function load() {
   try { const raw = localStorage.getItem(KEY); if (raw) return JSON.parse(raw); } catch (e) { }
   return null;
@@ -53,11 +65,11 @@ function load() {
 function save() { localStorage.setItem(KEY, JSON.stringify(D)); }
 function freshData(entities, accounts) {
   const headers = [];
-  const add = (names, kind, type) => names.forEach(n => headers.push({ id: uid(), name: n, kind, type, hidden: false, saving: n === SAVING_NAME }));
+  const add = (names, kind, type) => names.forEach(n => headers.push({ id: uid(), name: n, kind, type, hidden: false, saving: n === SAVING_NAME, subs: kind === 'personal' && type === 'expense' ? mkSubs(n) : [] }));
   add(START.personalExpense, 'personal', 'expense'); add(START.personalIncome, 'personal', 'income');
   add(START.businessExpense, 'business', 'expense'); add(START.businessIncome, 'business', 'income');
   return {
-    app: 'my-expenses', version: 1,
+    app: 'my-expenses', version: 2,
     settings: {
       entities, headers,
       accounts: accounts.map(n => ({ id: uid(), name: n, hidden: false })),
@@ -99,6 +111,8 @@ async function shrinkImage(file) {
 const S = () => D.settings;
 const ent = id => S().entities.find(e => e.id === id);
 const hdr = id => S().headers.find(h => h.id === id);
+const subName = (h, sid) => sid === '_none' ? 'Not specified' : ((h?.subs || []).find(x => x.id === sid)?.name || 'Removed detail');
+const fullName = r => { const h = hdr(r.headerId); const sn = r.subId ? subName(h, r.subId) : ''; return (h?.name || 'Unknown') + (sn ? ' › ' + sn : ''); };
 const acc = id => S().accounts.find(a => a.id === id);
 const visEntities = () => S().entities.filter(e => !e.hidden);
 const multi = () => visEntities().length > 1;
@@ -106,10 +120,11 @@ function recs(month, entityIds) {
   return D.records.filter(r => r.date.slice(0, 7) === month && (!entityIds || entityIds.includes(r.entityId)));
 }
 function totals(month, entityIds) {
-  const t = { in: 0, out: 0, saved: 0, byHeader: {} };
+  const t = { in: 0, out: 0, saved: 0, byHeader: {}, bySub: {} };
   recs(month, entityIds).forEach(r => {
     if (r.type === 'income') t.in += r.amount; else { t.out += r.amount; if (hdr(r.headerId)?.saving) t.saved += r.amount; }
     t.byHeader[r.headerId] = (t.byHeader[r.headerId] || 0) + r.amount;
+    const bs = t.bySub[r.headerId] = t.bySub[r.headerId] || {}; const sk = r.subId || '_none'; bs[sk] = (bs[sk] || 0) + r.amount;
   });
   return t;
 }
@@ -121,7 +136,7 @@ function backupDue() {
 }
 
 // ---------- UI state and navigation ----------
-const UI = { view: 'home', month: thisMonth(), entity: 'all', editId: null, search: '',
+const UI = { open: new Set(), subOpen: null, view: 'home', month: thisMonth(), entity: 'all', editId: null, search: '',
   form: null, setKind: 'personal', setType: 'expense', back: 'home' };
 
 function go(view, opts = {}) {
@@ -130,6 +145,7 @@ function go(view, opts = {}) {
 }
 function setMonth(d) { UI.month = shiftMonth(UI.month, d); render(); }
 function setEntity(id) { UI.entity = id; render(); }
+function toggleOpen(k) { UI.open.has(k) ? UI.open.delete(k) : UI.open.add(k); render(); }
 
 function render() {
   if (!D) { renderSetup(); $('#nav').innerHTML = ''; return; }
@@ -216,7 +232,7 @@ function blankForm() {
   const ents = visEntities();
   const entityId = (UI.entity !== 'all' && UI.entity) || (D.last.entityId && ent(D.last.entityId) && !ent(D.last.entityId).hidden ? D.last.entityId : ents[0]?.id);
   const accountId = D.last.accountId && acc(D.last.accountId) && !acc(D.last.accountId).hidden ? D.last.accountId : S().accounts.find(a => !a.hidden)?.id;
-  return { type: 'expense', amount: '', entityId, headerId: null, accountId, date: todayStr(), note: '', receipt: null, hadReceipt: false, removeReceipt: false };
+  return { type: 'expense', amount: '', entityId, headerId: null, subId: null, accountId, date: todayStr(), note: '', receipt: null, hadReceipt: false, removeReceipt: false };
 }
 function headerOptions(f) {
   const kind = ent(f.entityId)?.kind || 'personal';
@@ -246,6 +262,9 @@ function renderAdd() {
   <label class="lbl">Header</label>
   <div class="chips">${hs.map(h => `<button class="chip ${f.headerId === h.id ? 'on' : ''}" onclick="formSet('headerId','${h.id}')">${esc(h.name)}</button>`).join('')}</div>
   <div class="err" id="e-hdr"></div>
+  ${(() => { const h = hdr(f.headerId); const subs = (h?.subs || []).filter(x => !x.hidden || x.id === f.subId);
+    return subs.length ? `<label class="lbl">Detail (optional)</label><div class="chips">${subs.map(x =>
+      `<button class="chip ${f.subId === x.id ? 'on' : ''}" onclick="formSet('subId','${x.id}')">${esc(x.name)}</button>`).join('')}</div>` : ''; })()}
   <label class="lbl">${f.type === 'expense' ? 'Paid from' : 'Received in'}</label>
   <select onchange="UI.form.accountId=this.value">${accs.map(a => `<option value="${a.id}" ${a.id === f.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
   <label class="lbl">Date</label>
@@ -263,7 +282,10 @@ function renderAdd() {
   <button class="full" style="margin-top:12px;border:none;background:none" onclick="go(UI.back)">Cancel</button>`;
   if (!UI.editId && !f.amount) setTimeout(() => $('#amt')?.focus(), 50);
 }
-function formSet(k, v) { UI.form[k] = v; if (k === 'type' || k === 'entityId') UI.form.headerId = null; renderAdd(); }
+function formSet(k, v) {
+  if (k === 'subId' && UI.form.subId === v) v = null;
+  if (k === 'headerId' && UI.form.headerId !== v) UI.form.subId = null;
+  UI.form[k] = v; if (k === 'type' || k === 'entityId') { UI.form.headerId = null; UI.form.subId = null; } renderAdd(); }
 async function pickReceipt(file) { if (!file) return;
   try { UI.form.receipt = await shrinkImage(file); } catch (e) { UI.form.receipt = file; }
   UI.form.removeReceipt = false; renderAdd(); }
@@ -279,7 +301,7 @@ async function saveEntry() {
   if (!f.headerId) { $('#e-hdr').textContent = 'Choose a header.'; ok = false; }
   if (!ok) return;
   const rec = { id: UI.editId || uid(), type: f.type, amount: Math.round(amount * 100) / 100, entityId: f.entityId,
-    headerId: f.headerId, accountId: f.accountId, date: f.date || todayStr(), note: f.note.trim(),
+    headerId: f.headerId, subId: f.subId || null, accountId: f.accountId, date: f.date || todayStr(), note: f.note.trim(),
     hasReceipt: !!f.receipt || (f.hadReceipt && !f.removeReceipt), updated: new Date().toISOString() };
   try {
     if (f.receipt) await RDB.put(rec.id, f.receipt);
@@ -300,7 +322,7 @@ async function deleteEntry() {
 // ---------- Entries list ----------
 function renderEntries() {
   const q = UI.search.toLowerCase();
-  const list = recs(UI.month, filterIds()).filter(r => !q || [hdr(r.headerId)?.name, r.note, acc(r.accountId)?.name, ent(r.entityId)?.name, String(r.amount)]
+  const list = recs(UI.month, filterIds()).filter(r => !q || [fullName(r), r.note, acc(r.accountId)?.name, ent(r.entityId)?.name, String(r.amount)]
     .join(' ').toLowerCase().includes(q)).sort((a, b) => b.date.localeCompare(a.date) || (b.created || '').localeCompare(a.created || ''));
   const outT = list.filter(r => r.type === 'expense').reduce((s, r) => s + r.amount, 0);
   const inT = list.filter(r => r.type === 'income').reduce((s, r) => s + r.amount, 0);
@@ -308,7 +330,7 @@ function renderEntries() {
   list.forEach(r => {
     if (r.date !== day) { day = r.date; html += `<div class="dayhead">${dayLabel(day)}</div>`; }
     const sub = [r.note, multi() ? ent(r.entityId)?.name : '', acc(r.accountId)?.name, r.hasReceipt ? 'receipt' : ''].filter(Boolean).map(esc).join(' · ');
-    html += `<div class="item" onclick="go('add',{id:'${r.id}'})"><div><div>${esc(hdr(r.headerId)?.name || 'Unknown')}</div><div class="small muted">${sub}</div></div>
+    html += `<div class="item" onclick="go('add',{id:'${r.id}'})"><div><div>${esc(fullName(r))}</div><div class="small muted">${sub}</div></div>
       <div class="${r.type === 'income' ? 'amt-in' : 'amt-out'}">${r.type === 'income' ? '+' : ''}${rs(r.amount)}</div></div>`;
   });
   $('#app').innerHTML = `${monthBar()}${entityChips()}
@@ -321,12 +343,18 @@ function renderEntries() {
 function sectionData(month, entityIds) {
   const t = totals(month, entityIds), p = totals(shiftMonth(month, -1), entityIds);
   const ids = new Set([...Object.keys(t.byHeader), ...Object.keys(p.byHeader)]);
-  const lines = [...ids].map(id => ({ h: hdr(id), now: t.byHeader[id] || 0, prev: p.byHeader[id] || 0 })).filter(x => x.h);
+  const lines = [...ids].map(id => { const h = hdr(id); const sn = t.bySub[id] || {}, sp = p.bySub[id] || {};
+    const sk = new Set([...Object.keys(sn), ...Object.keys(sp)]);
+    const subs = (sk.size === 1 && sk.has('_none')) ? [] : [...sk].map(k => ({ name: subName(h, k), now: sn[k] || 0, prev: sp[k] || 0 }))
+      .sort((a, b) => (a.name === 'Not specified') - (b.name === 'Not specified') || b.now - a.now);
+    return { h, now: t.byHeader[id] || 0, prev: p.byHeader[id] || 0, subs }; }).filter(x => x.h);
   return { t, p, income: lines.filter(x => x.h.type === 'income').sort((a, b) => b.now - a.now),
     expense: lines.filter(x => x.h.type === 'expense').sort((a, b) => b.now - a.now) };
 }
-function sectionHtml(title, d) {
-  const row = (x, inc) => `<tr><td>${esc(x.h.name)}</td><td class="n">${rs(x.now)}</td><td class="n small">${pctHtml(pct(x.now, x.prev), inc)}</td></tr>`;
+function sectionHtml(title, d, key) {
+  const row = (x, inc) => { const can = x.subs.length > 0; const k = key + ':' + x.h.id; const open = can && UI.open.has(k);
+    return `<tr ${can ? `onclick="toggleOpen('${k}')" style="cursor:pointer"` : ''}><td>${can ? (open ? '▾ ' : '▸ ') : ''}${esc(x.h.name)}</td><td class="n">${rs(x.now)}</td><td class="n small">${pctHtml(pct(x.now, x.prev), inc)}</td></tr>`
+      + (open ? x.subs.map(s => `<tr class="subrow"><td style="padding-left:18px" class="small">${esc(s.name)}</td><td class="n small">${rs(s.now)}</td><td class="n small">${pctHtml(pct(s.now, s.prev), inc)}</td></tr>`).join('') : ''); };
   return `<div class="card"><h2 style="margin-top:0">${esc(title)}</h2>
   <table class="rep">
     ${d.income.length ? `<tr><td colspan="3" class="small muted">Came in</td></tr>${d.income.map(x => row(x, true)).join('')}
@@ -344,8 +372,8 @@ function renderReport() {
   const ids = filterIds();
   let html = monthBar() + entityChips();
   html += `<p class="small muted" style="margin:0 2px 10px">% change compares with ${monthLabel(shiftMonth(UI.month, -1))}. Red means spending went up.</p>`;
-  if (UI.entity === 'all' && multi()) html += sectionHtml('All together', sectionData(UI.month, ids));
-  ids.forEach(id => { html += sectionHtml(ent(id).name, sectionData(UI.month, [id])); });
+  if (UI.entity === 'all' && multi()) html += sectionHtml('All together', sectionData(UI.month, ids), 'all');
+  ids.forEach(id => { html += sectionHtml(ent(id).name, sectionData(UI.month, [id]), id); });
   html += `<div class="card"><h2 style="margin-top:0">Share or save this month</h2>
     ${multi() ? `<p class="small muted" style="margin:0">Include:</p>${visEntities().map(e => `<label class="check"><input type="checkbox" ${EXPORT.ents.includes(e.id) ? 'checked' : ''}
       onchange="toggleExportEnt('${e.id}',this.checked)"> ${esc(e.name)}</label>`).join('')}` : ''}
@@ -387,7 +415,8 @@ function exportPDF() {
     const body = [];
     d.income.forEach(x => body.push(['In', x.h.name, pdfRs(x.now), pdfRs(x.prev), pdfPct(x.now, x.prev), '']));
     const maxOut = Math.max(1, ...d.expense.map(x => x.now));
-    d.expense.forEach(x => body.push(['Out', x.h.name + (x.h.saving ? ' (saved)' : ''), pdfRs(x.now), pdfRs(x.prev), pdfPct(x.now, x.prev), x.now / maxOut]));
+    d.expense.forEach(x => { body.push(['Out', x.h.name + (x.h.saving ? ' (saved)' : ''), pdfRs(x.now), pdfRs(x.prev), pdfPct(x.now, x.prev), x.now / maxOut]);
+      x.subs.forEach(s => body.push(['', '      ' + s.name, pdfRs(s.now), pdfRs(s.prev), pdfPct(s.now, s.prev), ''])); });
     doc.autoTable({
       startY: y + 4, head: [['', 'Header', 'This month', 'Last month', 'Change', '']], body,
       foot: [['', 'Total in', pdfRs(d.t.in), pdfRs(d.p.in), pdfPct(d.t.in, d.p.in), ''],
@@ -396,6 +425,7 @@ function exportPDF() {
       theme: 'grid', styles: { fontSize: 9, cellPadding: 4 }, headStyles: { fillColor: green }, footStyles: { fillColor: [225, 245, 238], textColor: 20 },
       columnStyles: { 0: { cellWidth: 28 }, 2: { halign: 'right' }, 3: { halign: 'right' }, 4: { halign: 'right', cellWidth: 46 }, 5: { cellWidth: 80 } },
       didParseCell: c => { if (c.section === 'body' && c.column.index === 5) c.cell.text = '';
+        if (c.section === 'body' && c.row.raw[0] === '') { c.cell.styles.fontSize = 8; c.cell.styles.textColor = 100; }
         if (c.section === 'foot' && c.column.index >= 2 && c.column.index <= 4) c.cell.styles.halign = 'right'; },
       didDrawCell: c => { if (c.section === 'body' && c.column.index === 5 && typeof c.cell.raw === 'number') {
         doc.setFillColor(29, 158, 117); doc.rect(c.cell.x + 3, c.cell.y + c.cell.height / 2 - 3, Math.max(1, (c.cell.width - 6) * c.cell.raw), 6, 'F'); } }
@@ -404,7 +434,7 @@ function exportPDF() {
   });
   if (EXPORT.list) {
     const rows = recs(UI.month, ids).sort((a, b) => a.date.localeCompare(b.date)).map(r => [r.date, ent(r.entityId)?.name || '',
-      hdr(r.headerId)?.name || '', r.note || '', acc(r.accountId)?.name || '', (r.type === 'income' ? '+' : '') + pdfRs(r.amount)]);
+      fullName(r), r.note || '', acc(r.accountId)?.name || '', (r.type === 'income' ? '+' : '') + pdfRs(r.amount)]);
     doc.addPage(); doc.setFontSize(14); doc.setTextColor(30); doc.text('All entries', 40, 50);
     doc.autoTable({ startY: 60, head: [['Date', 'For', 'Header', 'Note', 'Account', 'Amount']], body: rows, theme: 'striped',
       styles: { fontSize: 8, cellPadding: 3 }, headStyles: { fillColor: green }, columnStyles: { 5: { halign: 'right' } } });
@@ -420,15 +450,16 @@ function exportExcel() {
     ['For', 'In or out', 'Header', 'This month (PKR)', 'Last month (PKR)', 'Change %']];
   ids.forEach(id => { const d = sectionData(UI.month, [id]); const name = ent(id).name;
     d.income.forEach(x => sum.push([name, 'In', x.h.name, x.now, x.prev, typeof pct(x.now, x.prev) === 'number' ? pct(x.now, x.prev) : '']));
-    d.expense.forEach(x => sum.push([name, 'Out', x.h.name + (x.h.saving ? ' (saved)' : ''), x.now, x.prev, typeof pct(x.now, x.prev) === 'number' ? pct(x.now, x.prev) : '']));
+    d.expense.forEach(x => { sum.push([name, 'Out', x.h.name + (x.h.saving ? ' (saved)' : ''), x.now, x.prev, typeof pct(x.now, x.prev) === 'number' ? pct(x.now, x.prev) : '']);
+      x.subs.forEach(s => sum.push([name, 'Out detail', '   ' + s.name, s.now, s.prev, typeof pct(s.now, s.prev) === 'number' ? pct(s.now, s.prev) : ''])); });
     sum.push([name, 'Total in', '', d.t.in, d.p.in, '']); sum.push([name, 'Total out', '', d.t.out, d.p.out, '']);
     sum.push([name, 'Left in hand', '', d.t.in - d.t.out, d.p.in - d.p.out, '']); sum.push([]); });
   const ws1 = XLSX.utils.aoa_to_sheet(sum); ws1['!cols'] = [{ wch: 16 }, { wch: 12 }, { wch: 30 }, { wch: 18 }, { wch: 18 }, { wch: 10 }];
   XLSX.utils.book_append_sheet(wb, ws1, 'Summary');
-  const list = [['Date', 'For', 'In or out', 'Header', 'Note', 'Account', 'Amount (PKR)', 'Receipt']];
+  const list = [['Date', 'For', 'In or out', 'Header', 'Detail', 'Note', 'Account', 'Amount (PKR)', 'Receipt']];
   recs(UI.month, ids).sort((a, b) => a.date.localeCompare(b.date)).forEach(r => list.push([r.date, ent(r.entityId)?.name || '',
-    r.type === 'income' ? 'In' : 'Out', hdr(r.headerId)?.name || '', r.note || '', acc(r.accountId)?.name || '', r.amount, r.hasReceipt ? 'Yes' : 'No']));
-  const ws2 = XLSX.utils.aoa_to_sheet(list); ws2['!cols'] = [{ wch: 12 }, { wch: 14 }, { wch: 9 }, { wch: 28 }, { wch: 28 }, { wch: 18 }, { wch: 14 }, { wch: 8 }];
+    r.type === 'income' ? 'In' : 'Out', hdr(r.headerId)?.name || '', r.subId ? subName(hdr(r.headerId), r.subId) : '', r.note || '', acc(r.accountId)?.name || '', r.amount, r.hasReceipt ? 'Yes' : 'No']));
+  const ws2 = XLSX.utils.aoa_to_sheet(list); ws2['!cols'] = [{ wch: 12 }, { wch: 14 }, { wch: 9 }, { wch: 28 }, { wch: 26 }, { wch: 28 }, { wch: 18 }, { wch: 14 }, { wch: 8 }];
   XLSX.utils.book_append_sheet(wb, ws2, 'Entries');
   const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   shareOrDownload(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'Record-' + UI.month + '.xlsx');
@@ -451,7 +482,10 @@ function renderSettings() {
     <div class="chips">${hasBiz ? ['personal', 'business'].map(k => `<button class="chip ${UI.setKind === k ? 'on' : ''}" onclick="UI.setKind='${k}';render()">${k === 'personal' ? 'Personal' : 'Business'}</button>`).join('') : ''}
       ${['expense', 'income'].map(t => `<button class="chip ${UI.setType === t ? 'on' : ''}" onclick="UI.setType='${t}';render()">${t === 'expense' ? 'Expense' : 'Income'}</button>`).join('')}</div>
     ${hs.map(h => item(h.name + (h.saving ? ' (counts as saved)' : ''), h.hidden,
-      `<button onclick="renameItem('headers','${h.id}')">Rename</button>${h.type === 'expense' ? `<button onclick="toggleSaving('${h.id}')">${h.saving ? 'Not saving' : 'Saving'}</button>` : ''}<button onclick="toggleHide('headers','${h.id}')">${h.hidden ? 'Show' : 'Hide'}</button>`)).join('')}
+      `${h.type === 'expense' ? `<button onclick="UI.subOpen=UI.subOpen==='${h.id}'?null:'${h.id}';render()">Details (${(h.subs || []).filter(x => !x.hidden).length})</button>` : ''}<button onclick="renameItem('headers','${h.id}')">Rename</button>${h.type === 'expense' ? `<button onclick="toggleSaving('${h.id}')">${h.saving ? 'Not saving' : 'Saving'}</button>` : ''}<button onclick="toggleHide('headers','${h.id}')">${h.hidden ? 'Show' : 'Hide'}</button>`)
+      + (UI.subOpen === h.id ? `<div class="subbox"><p class="small muted" style="margin:0 0 4px">Details under ${esc(h.name)} (optional when adding)</p>
+        ${(h.subs || []).map(x => item(x.name, x.hidden, `<button onclick="renameSub('${h.id}','${x.id}')">Rename</button><button onclick="hideSub('${h.id}','${x.id}')">${x.hidden ? 'Show' : 'Hide'}</button>`)).join('')}
+        <div class="addrow"><input id="newsub" placeholder="New detail"><button onclick="addSub('${h.id}')">Add</button></div></div>` : '')).join('')}
     <div class="addrow"><input id="newhdr" placeholder="New header"><button onclick="addHeader()">Add</button></div></div>
   <div class="card"><h2 style="margin-top:0">Payment accounts</h2>
     ${s.accounts.map(a => item(a.name, a.hidden, `<button onclick="renameItem('accounts','${a.id}')">Rename</button><button onclick="toggleHide('accounts','${a.id}')">${a.hidden ? 'Show' : 'Hide'}</button>`)).join('')}
@@ -469,7 +503,7 @@ function renderSettings() {
   <div class="card"><h2 style="margin-top:0">Start over</h2>
     <p class="small muted" style="margin-top:0">Erases every record on this phone. Back up first.</p>
     <button class="danger full" onclick="eraseAll()">Erase everything</button></div>
-  <p class="small muted" style="text-align:center">My Expenses v1. Your data never leaves this phone unless you export it.</p>`;
+  <p class="small muted" style="text-align:center">My Expenses v2. Your data never leaves this phone unless you export it.</p>`;
 }
 function renameItem(list, id) { const it = S()[list].find(x => x.id === id); const v = prompt('New name', it.name);
   if (v && v.trim()) { it.name = v.trim(); save(); render(); } }
@@ -478,11 +512,14 @@ function toggleHide(list, id) { const it = S()[list].find(x => x.id === id);
   if (list === 'accounts' && !it.hidden && S().accounts.filter(a => !a.hidden).length === 1) { alert('Keep at least one account showing.'); return; }
   it.hidden = !it.hidden; save(); render(); }
 function toggleSaving(id) { const h = hdr(id); h.saving = !h.saving; save(); render(); }
+function renameSub(hid, sid) { const x = hdr(hid).subs.find(s => s.id === sid); const v = prompt('New name', x.name); if (v && v.trim()) { x.name = v.trim(); save(); render(); } }
+function hideSub(hid, sid) { const x = hdr(hid).subs.find(s => s.id === sid); x.hidden = !x.hidden; save(); render(); }
+function addSub(hid) { const v = $('#newsub').value.trim(); if (!v) return; const h = hdr(hid); (h.subs = h.subs || []).push({ id: uid(), name: v, hidden: false }); save(); render(); toast('Added'); }
 function addEntity(kind) { const v = kind === 'personal' ? 'Personal' : $('#newent').value.trim(); if (!v) return;
   S().entities.push({ id: uid(), name: v, kind, hidden: false });
   if (kind === 'business' && S().backupEvery > 7) S().backupEvery = 7; save(); render(); toast('Added'); }
 function addHeader() { const v = $('#newhdr').value.trim(); if (!v) return;
-  S().headers.push({ id: uid(), name: v, kind: UI.setKind, type: UI.setType, hidden: false, saving: false }); save(); render(); toast('Added'); }
+  S().headers.push({ id: uid(), name: v, kind: UI.setKind, type: UI.setType, hidden: false, saving: false, subs: [] }); save(); render(); toast('Added'); }
 function addAccount() { const v = $('#newacc2').value.trim(); if (!v) return;
   S().accounts.push({ id: uid(), name: v, hidden: false }); save(); render(); toast('Added'); }
 
@@ -500,7 +537,7 @@ async function restoreFile(file) {
   if (data.app !== 'my-expenses' || !data.settings || !Array.isArray(data.records)) { alert('That is not a My Expenses backup file.'); return; }
   if (D && !confirm('Replace everything on this phone with this backup (' + data.records.length + ' entries)?')) return;
   const receipts = data.receipts || {}; delete data.receipts; delete data.exported;
-  D = data; save();
+  D = migrate(data); save();
   for (const [k, url] of Object.entries(receipts)) { try { await RDB.put(k, await (await fetch(url)).blob()); } catch (e) { } }
   UI.view = 'home'; UI.entity = 'all'; render(); toast('Backup restored');
 }

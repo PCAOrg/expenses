@@ -14,13 +14,18 @@
   <main id="app"></main>
   <nav id="nav"></nav>
   <div id="toast"></div>
+  <div id="update"><span>New version ready</span><button onclick="location.reload()">Refresh</button></div>
   <script src="lib/jspdf.min.js"></script>
   <script src="lib/autotable.min.js"></script>
   <script src="lib/xlsx.min.js"></script>
   <script src="app.js"></script>
   <script>
     if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => navigator.serviceWorker.register('sw.js'));
+      const hadController = !!navigator.serviceWorker.controller;
+      window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(r => r.update()));
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController) document.getElementById('update').classList.add('show');
+      });
     }
   </script>
 </body>
