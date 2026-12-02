@@ -4,9 +4,9 @@
 
 // ---------- Starting lists (all editable inside the app) ----------
 const START = {
-  personalExpense: ['Groceries and household', 'Food and dining out', 'Housing and home',
-    'Utilities and communication', 'Vehicle and transport', 'Personal and lifestyle', 'Education',
-    'Health', 'Family support', 'Zakat, sadaqah and giving', 'Loan repayments', 'Miscellaneous',
+  personalExpense: ['Groceries and household', 'Food and drinks', 'Family members', 'Housing and home',
+    'Utilities and communication', 'Vehicle and transport', 'Personal and lifestyle', "Kids' education",
+    'Health and medical', 'Family support', 'Zakat, sadaqah and giving', 'Loan repayments', 'Miscellaneous',
     'Savings and investments'],
   personalIncome: ['Salary', 'Other income'],
   businessExpense: ['Advertising and promotion', 'Team pay and salaries', 'Printing and production',
@@ -18,7 +18,14 @@ const START = {
 const SAVING_NAME = 'Savings and investments';
 const START_SUBS = { 'Personal and lifestyle': ['Active sport, fitness', 'Visits to family and friends', 'Books, audio, subscriptions',
   'Gifts', 'Culture, sport events', 'Hobbies', 'Holiday, trips, hotels', 'Life events and birthdays', 'Shopping and clothing',
-  'TV, streaming', 'Wellness, beauty'] };
+  'TV, streaming', 'Wellness, beauty'],
+  'Groceries and household': ['Milk and yogurt', 'Grocery store shopping', 'Household supplies'],
+  'Food and drinks': ['Tea, coffee and snacks', 'Food deliveries', 'Restaurant and dining out'],
+  "Kids' education": ['School fees', 'Books and supplies', 'Other learning'],
+  'Utilities and communication': ['Electricity', 'Gas', 'Water', 'Internet', 'Mobile packages'],
+  'Health and medical': ['Daily medicines', 'Doctor visits', 'Tests and other medical'],
+  'Savings and investments': ['Stocks', 'Other investments'] };
+const RENAMES_V3 = { 'Food and dining out': 'Food and drinks', 'Education': "Kids' education", 'Health': 'Health and medical' };
 const mkSubs = name => (START_SUBS[name] || []).map(n => ({ id: uid(), name: n, hidden: false }));
 function migrate(d) {
   if (!d) return d;
@@ -26,7 +33,31 @@ function migrate(d) {
     d.settings.headers.forEach(h => { if (!h.subs) h.subs = (h.kind === 'personal' && h.type === 'expense') ? mkSubs(h.name) : []; });
     d.version = 2;
   }
+  if (d.version < 3) {
+    const pe = d.settings.headers.filter(h => h.kind === 'personal' && h.type === 'expense');
+    pe.forEach(h => { if (RENAMES_V3[h.name]) h.name = RENAMES_V3[h.name]; });
+    if (!pe.some(h => h.name === 'Family members')) {
+      const i = d.settings.headers.findIndex(h => h.name === 'Food and drinks' && h.kind === 'personal');
+      d.settings.headers.splice(i + 1, 0, { id: uid(), name: 'Family members', kind: 'personal', type: 'expense', hidden: false, saving: false, subs: [] });
+    }
+    d.settings.headers.filter(h => h.kind === 'personal' && h.type === 'expense').forEach(h => {
+      h.subs = h.subs || [];
+      (START_SUBS[h.name] || []).forEach(n => { if (!h.subs.some(x => x.name.toLowerCase() === n.toLowerCase())) h.subs.push({ id: uid(), name: n, hidden: false }); });
+    });
+    d.version = 3;
+  }
   return d;
+}
+// Personal names are never stored in the public code. Opening the app once with ?family=Name1,Name2
+// adds them as details under "Family members" on that phone only.
+function applyFamilyLink() {
+  const q = new URLSearchParams(location.search).get('family'); if (!q || !D) return;
+  const h = D.settings.headers.find(x => x.name === 'Family members' && x.kind === 'personal' && x.type === 'expense'); if (!h) return;
+  let added = 0;
+  q.split(',').map(x => x.trim()).filter(Boolean).forEach(n => {
+    if (!h.subs.some(x => x.name.toLowerCase() === n.toLowerCase())) { h.subs.push({ id: uid(), name: n, hidden: false }); added++; } });
+  save(); history.replaceState(null, '', location.pathname);
+  setTimeout(() => toast(added ? 'Family names added' : 'Family names already there'), 300);
 }
 const KEY = 'myexpenses_data_v1';
 
@@ -69,7 +100,7 @@ function freshData(entities, accounts) {
   add(START.personalExpense, 'personal', 'expense'); add(START.personalIncome, 'personal', 'income');
   add(START.businessExpense, 'business', 'expense'); add(START.businessIncome, 'business', 'income');
   return {
-    app: 'my-expenses', version: 2,
+    app: 'my-expenses', version: 3,
     settings: {
       entities, headers,
       accounts: accounts.map(n => ({ id: uid(), name: n, hidden: false })),
@@ -503,7 +534,7 @@ function renderSettings() {
   <div class="card"><h2 style="margin-top:0">Start over</h2>
     <p class="small muted" style="margin-top:0">Erases every record on this phone. Back up first.</p>
     <button class="danger full" onclick="eraseAll()">Erase everything</button></div>
-  <p class="small muted" style="text-align:center">My Expenses v2. Your data never leaves this phone unless you export it.</p>`;
+  <p class="small muted" style="text-align:center">My Expenses v3. Your data never leaves this phone unless you export it.</p>`;
 }
 function renameItem(list, id) { const it = S()[list].find(x => x.id === id); const v = prompt('New name', it.name);
   if (v && v.trim()) { it.name = v.trim(); save(); render(); } }
@@ -548,4 +579,5 @@ async function eraseAll() {
   D = null; SETUP = { personal: true, businesses: [], accounts: START.accounts.slice() }; render();
 }
 
+applyFamilyLink();
 render();

@@ -1,6 +1,6 @@
 // Offline support: keeps a copy of the app on the phone.
 // When you change any app file, raise the version number below so phones pick up the update.
-const CACHE = 'my-expenses-v2';
+const CACHE = 'my-expenses-v3';
 const FILES = [
   './', './index.html', './style.css', './app.js', './manifest.json',
   './icon-192.png', './icon-512.png',
