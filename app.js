@@ -291,7 +291,9 @@ function renderAdd() {
   ${multi() || (UI.editId && visEntities().length !== S().entities.length) ? `<label class="lbl">For</label><div class="chips">${S().entities.filter(e => !e.hidden || e.id === f.entityId).map(e =>
     `<button class="chip ${f.entityId === e.id ? 'on' : ''}" onclick="formSet('entityId','${e.id}')">${esc(e.name)}</button>`).join('')}</div>` : ''}
   <label class="lbl">Header</label>
-  <div class="chips">${hs.map(h => `<button class="chip ${f.headerId === h.id ? 'on' : ''}" onclick="formSet('headerId','${h.id}')">${esc(h.name)}</button>`).join('')}</div>
+  <input id="hq" placeholder="Search: milk, school, petrol…" value="${esc(f.q || '')}" oninput="UI.form.q=this.value;hdrSearch()" autocomplete="off">
+  <div id="hres"></div>
+  <div class="chips" id="hchips">${hs.map(h => `<button class="chip ${f.headerId === h.id ? 'on' : ''}" onclick="formSet('headerId','${h.id}')">${esc(h.name)}</button>`).join('')}</div>
   <div class="err" id="e-hdr"></div>
   ${(() => { const h = hdr(f.headerId); const subs = (h?.subs || []).filter(x => !x.hidden || x.id === f.subId);
     return subs.length ? `<label class="lbl">Detail (optional)</label><div class="chips">${subs.map(x =>
@@ -312,7 +314,23 @@ function renderAdd() {
   ${UI.editId ? `<button class="danger full" style="margin-top:12px" onclick="deleteEntry()">Delete entry</button>` : ''}
   <button class="full" style="margin-top:12px;border:none;background:none" onclick="go(UI.back)">Cancel</button>`;
   if (!UI.editId && !f.amount) setTimeout(() => $('#amt')?.focus(), 50);
+  if (f.q) hdrSearch();
 }
+function hdrSearch() {
+  const f = UI.form, q = (f.q || '').trim().toLowerCase(), box = $('#hres'); if (!box) return;
+  $('#hchips').style.display = q ? 'none' : '';
+  if (!q) { box.innerHTML = ''; return; }
+  const out = [];
+  headerOptions(f).filter(h => !h.hidden).forEach(h => {
+    const hm = h.name.toLowerCase().includes(q);
+    if (hm) out.push({ h, s: null });
+    (h.subs || []).filter(x => !x.hidden && x.name.toLowerCase().includes(q)).forEach(x => out.push({ h, s: x }));
+  });
+  box.innerHTML = out.length ? `<div class="chips">${out.slice(0, 10).map(o =>
+    `<button class="chip" onclick="pickHS('${o.h.id}','${o.s ? o.s.id : ''}')">${esc(o.h.name)}${o.s ? ' › <b>' + esc(o.s.name) + '</b>' : ''}</button>`).join('')}</div>`
+    : `<p class="small muted" style="margin:6px 2px">Nothing matches "${esc(f.q)}". Try another word${f.type === 'expense' ? ', or switch to Income' : ''}.</p>`;
+}
+function pickHS(hid, sid) { UI.form.headerId = hid; UI.form.subId = sid || null; UI.form.q = ''; $('#e-hdr') && ($('#e-hdr').textContent = ''); renderAdd(); }
 function formSet(k, v) {
   if (k === 'subId' && UI.form.subId === v) v = null;
   if (k === 'headerId' && UI.form.headerId !== v) UI.form.subId = null;
@@ -534,7 +552,7 @@ function renderSettings() {
   <div class="card"><h2 style="margin-top:0">Start over</h2>
     <p class="small muted" style="margin-top:0">Erases every record on this phone. Back up first.</p>
     <button class="danger full" onclick="eraseAll()">Erase everything</button></div>
-  <p class="small muted" style="text-align:center">My Expenses v3. Your data never leaves this phone unless you export it.</p>`;
+  <p class="small muted" style="text-align:center">My Expenses v4. Your data never leaves this phone unless you export it.</p>`;
 }
 function renameItem(list, id) { const it = S()[list].find(x => x.id === id); const v = prompt('New name', it.name);
   if (v && v.trim()) { it.name = v.trim(); save(); render(); } }
