@@ -46,6 +46,7 @@ function migrate(d) {
     });
     d.version = 3;
   }
+  if (d.version < 4) { d.loans = d.loans || []; d.version = 4; }
   return d;
 }
 // Personal names are never stored in the public code. Opening the app once with ?family=Name1,Name2
@@ -100,14 +101,14 @@ function freshData(entities, accounts) {
   add(START.personalExpense, 'personal', 'expense'); add(START.personalIncome, 'personal', 'income');
   add(START.businessExpense, 'business', 'expense'); add(START.businessIncome, 'business', 'income');
   return {
-    app: 'my-expenses', version: 3,
+    app: 'my-expenses', version: 4,
     settings: {
       entities, headers,
       accounts: accounts.map(n => ({ id: uid(), name: n, hidden: false })),
       backupEvery: entities.some(e => e.kind === 'business') ? 7 : 30,
       lastBackup: null, created: todayStr()
     },
-    records: [], last: {}
+    records: [], loans: [], last: {}
   };
 }
 
@@ -161,7 +162,7 @@ function totals(month, entityIds) {
 }
 function filterIds() { return UI.entity === 'all' ? visEntities().map(e => e.id) : [UI.entity]; }
 function backupDue() {
-  if (!D.records.length) return false;
+  if (!D.records.length && !(D.loans || []).length) return false;
   if (!S().lastBackup) return true;
   return (Date.now() - new Date(S().lastBackup).getTime()) / 86400000 >= S().backupEvery;
 }
@@ -181,7 +182,7 @@ function toggleOpen(k) { UI.open.has(k) ? UI.open.delete(k) : UI.open.add(k); re
 function render() {
   if (!D) { renderSetup(); $('#nav').innerHTML = ''; return; }
   if (UI.entity !== 'all' && !visEntities().some(e => e.id === UI.entity)) UI.entity = 'all';
-  const views = { home: renderHome, entries: renderEntries, add: renderAdd, report: renderReport, settings: renderSettings };
+  const views = { loans: renderLoans, loan: renderLoan, home: renderHome, entries: renderEntries, add: renderAdd, report: renderReport, settings: renderSettings };
   (views[UI.view] || renderHome)();
   renderNav();
 }
@@ -243,6 +244,7 @@ function renderHome() {
   $('#app').innerHTML = `
   ${monthBar()}${entityChips()}
   ${due ? `<div class="banner">It's time to save a backup. If this phone is lost, your records go with it.<br><button onclick="backupNow()">Back up now</button></div>` : ''}
+  ${loanCard()}
   <div class="grid2">
     <div class="stat"><div class="k">Came in</div><div class="v">${rs(t.in)}</div></div>
     <div class="stat"><div class="k">Left in hand</div><div class="v" style="color:${t.in - t.out < 0 ? 'var(--red)' : 'inherit'}">${rs(t.in - t.out)}</div></div>
@@ -514,6 +516,94 @@ function exportExcel() {
   shareOrDownload(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'Record-' + UI.month + '.xlsx');
 }
 
+// ---------- Loans: money lent and borrowed (kept apart from monthly totals) ----------
+const paid = l => (l.payments || []).reduce((s, p) => s + p.amount, 0);
+const left = l => Math.max(0, l.amount - paid(l));
+const openLoans = dir => (D.loans || []).filter(l => l.dir === dir && left(l) > 0);
+function daysTo(d) { if (!d) return null; const [y, m, dd] = d.split('-').map(Number);
+  const t = new Date(); t.setHours(0, 0, 0, 0); return Math.round((new Date(y, m - 1, dd) - t) / 86400000); }
+function dueText(l) { const n = daysTo(l.due); if (n === null) return '<span class="muted">no return date</span>';
+  if (n < 0) return `<span class="up">${-n} day${n === -1 ? '' : 's'} overdue</span>`;
+  if (n === 0) return '<span class="up">due today</span>';
+  return `<span class="${n <= 3 ? 'up' : 'muted'}">due ${dayLabel(l.due)}${n <= 3 ? ` (in ${n} day${n === 1 ? '' : 's'})` : ''}</span>`; }
+function loanCard() {
+  const a = openLoans('lent'), b = openLoans('borrowed');
+  if (!a.length && !b.length) return `<button class="full" style="margin-bottom:12px;font-size:14px" onclick="UI.loanTab='lent';go('loans')">Lent or borrowed money? Keep track here</button>`;
+  const late = [...a, ...b].filter(l => (daysTo(l.due) ?? 99) <= 0).length;
+  const sum = list => list.reduce((s, l) => s + left(l), 0);
+  return `<div class="card" style="cursor:pointer" onclick="go('loans')"><div class="row">
+    <div><div class="small muted">Owed to me</div><div style="font-size:18px;font-weight:600">${rs(sum(a))}</div><div class="small muted">${a.length} ${a.length === 1 ? 'person' : 'people'}</div></div>
+    <div style="text-align:right"><div class="small muted">I owe</div><div style="font-size:18px;font-weight:600">${rs(sum(b))}</div><div class="small muted">${b.length} open</div></div></div>
+    ${late ? `<div class="small up" style="margin-top:6px">${late} due today or overdue</div>` : ''}</div>`;
+}
+function renderLoans() {
+  UI.loanTab = UI.loanTab || 'lent';
+  const dir = UI.loanTab, all = (D.loans || []).filter(l => l.dir === dir);
+  const open = all.filter(l => left(l) > 0).sort((x, y) => (daysTo(x.due) ?? 9999) - (daysTo(y.due) ?? 9999) || x.date.localeCompare(y.date));
+  const done = all.filter(l => left(l) <= 0).sort((x, y) => y.date.localeCompare(x.date));
+  const item = l => `<div class="item" onclick="UI.loanId='${l.id}';go('loan')"><div><div>${esc(l.person)}</div>
+    <div class="small muted">${dir === 'lent' ? 'Given' : 'Taken'} ${dayLabel(l.date)}${l.note ? ' · ' + esc(l.note) : ''}</div>
+    <div class="small">${left(l) > 0 ? dueText(l) : '<span class="down">settled</span>'}</div></div>
+    <div style="text-align:right"><div class="amt-out">${rs(left(l) > 0 ? left(l) : l.amount)}</div>${paid(l) > 0 && left(l) > 0 ? `<div class="small muted">of ${rs(l.amount)}</div>` : ''}</div></div>`;
+  $('#app').innerHTML = `<h1>Lent and borrowed</h1>
+  <p class="small muted" style="margin-top:-6px">A reminder list only. It doesn't change your monthly totals.</p>
+  <div class="chips"><button class="chip ${dir === 'lent' ? 'on' : ''}" onclick="UI.loanTab='lent';render()">Owed to me</button>
+    <button class="chip ${dir === 'borrowed' ? 'on' : ''}" onclick="UI.loanTab='borrowed';render()">I owe</button></div>
+  <div class="stat" style="margin-bottom:12px"><div class="k">${dir === 'lent' ? 'Still expecting back' : 'Still to pay back'}</div><div class="v">${rs(open.reduce((s, l) => s + left(l), 0))}</div></div>
+  <button class="primary full" onclick="UI.loanId=null;go('loan')">+ ${dir === 'lent' ? 'I lent money' : 'I borrowed money'}</button>
+  <div class="card list" style="margin-top:12px">${open.map(item).join('') || `<div class="empty muted">${dir === 'lent' ? 'Nobody owes you anything right now.' : "You don't owe anyone right now."}</div>`}</div>
+  ${done.length ? `<button class="full" onclick="UI.showDone=!UI.showDone;render()">${UI.showDone ? 'Hide' : 'Show'} settled (${done.length})</button>
+    ${UI.showDone ? `<div class="card list" style="margin-top:10px">${done.map(item).join('')}</div>` : ''}` : ''}`;
+}
+function renderLoan() {
+  const l = UI.loanId ? D.loans.find(x => x.id === UI.loanId) : null;
+  if (!UI.loanForm || UI.loanForm.id !== (l ? l.id : null)) UI.loanForm = l ? { ...l, amount: String(l.amount) }
+    : { id: null, dir: UI.loanTab || 'lent', person: '', amount: '', date: todayStr(), due: '', note: '' };
+  const f = UI.loanForm, isLent = f.dir === 'lent';
+  $('#app').innerHTML = `<h1>${l ? esc(l.person) : 'New record'}</h1>
+  ${l ? `<div class="grid2" style="margin-bottom:12px"><div class="stat"><div class="k">${isLent ? 'Still owed to you' : 'Still to pay'}</div><div class="v">${rs(left(l))}</div></div>
+    <div class="stat"><div class="k">${isLent ? 'Returned so far' : 'Paid so far'}</div><div class="v">${rs(paid(l))}</div></div></div>
+    ${left(l) > 0 ? `<div class="card"><b>${isLent ? 'They returned some money' : 'I paid some back'}</b>
+      <div class="grid2" style="margin-top:8px"><input id="payamt" inputmode="decimal" placeholder="Rs ${Math.round(left(l)).toLocaleString('en-PK')}"><input id="paydate" type="date" value="${todayStr()}"></div>
+      <div class="err" id="e-pay"></div>
+      <div class="grid2" style="margin-top:8px"><button onclick="addPayment(false)">Save amount</button><button class="primary" onclick="addPayment(true)">Fully returned</button></div></div>` : ''}
+    ${(l.payments || []).length ? `<div class="card list"><div class="small muted">History</div>${l.payments.map(p => `<div class="item"><span>${dayLabel(p.date)}</span><span><span class="amt-in">${rs(p.amount)}</span>
+      <button style="min-height:32px;padding:4px 8px;margin-left:6px;font-size:12px" onclick="delPayment('${p.id}')">Undo</button></span></div>`).join('')}</div>` : ''}
+    <h2>Details</h2>` : `<div class="chips"><button class="chip ${isLent ? 'on' : ''}" onclick="UI.loanForm.dir='lent';render()">I lent money</button>
+      <button class="chip ${!isLent ? 'on' : ''}" onclick="UI.loanForm.dir='borrowed';render()">I borrowed money</button></div>`}
+  <label class="lbl">${isLent ? 'Who took it' : 'Who gave it'}</label>
+  <input value="${esc(f.person)}" placeholder="Name" oninput="UI.loanForm.person=this.value;$('#e-lp').textContent=''" list="people"><div class="err" id="e-lp"></div>
+  <datalist id="people">${[...new Set((D.loans || []).map(x => x.person))].map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+  <label class="lbl">Amount</label>
+  <input inputmode="decimal" value="${esc(f.amount)}" placeholder="Rs 0" oninput="UI.loanForm.amount=this.value;$('#e-la').textContent=''"><div class="err" id="e-la"></div>
+  <div class="grid2"><div><label class="lbl">${isLent ? 'Given on' : 'Taken on'}</label><input type="date" value="${f.date}" onchange="UI.loanForm.date=this.value"></div>
+    <div><label class="lbl">${isLent ? 'Return by' : 'Pay back by'} (optional)</label><input type="date" value="${f.due || ''}" onchange="UI.loanForm.due=this.value"></div></div>
+  <label class="lbl">Note (optional)</label><input value="${esc(f.note || '')}" placeholder="For car repair" oninput="UI.loanForm.note=this.value">
+  <button class="${l ? '' : 'primary'} full" style="margin-top:14px" onclick="saveLoan()">${l ? 'Save changes' : 'Save'}</button>
+  ${l ? `<button class="danger full" style="margin-top:10px" onclick="deleteLoan()">Delete this record</button>` : ''}
+  <button class="full" style="margin-top:10px;border:none;background:none" onclick="UI.loanForm=null;go('loans')">Back</button>`;
+}
+function saveLoan() {
+  const f = UI.loanForm, amount = parseFloat(String(f.amount).replace(/[^0-9.]/g, '')); let ok = true;
+  if (!f.person.trim()) { $('#e-lp').textContent = 'Enter a name.'; ok = false; }
+  if (!amount || amount <= 0) { $('#e-la').textContent = 'Enter an amount.'; ok = false; }
+  if (!ok) return;
+  D.loans = D.loans || [];
+  const rec = { id: f.id || uid(), dir: f.dir, person: f.person.trim(), amount: Math.round(amount * 100) / 100, date: f.date || todayStr(),
+    due: f.due || '', note: (f.note || '').trim(), payments: f.payments || [], created: f.created || new Date().toISOString() };
+  const i = D.loans.findIndex(x => x.id === rec.id); if (i >= 0) D.loans[i] = rec; else D.loans.push(rec);
+  save(); UI.loanForm = null; UI.loanTab = rec.dir; toast('Saved'); go('loans');
+}
+function addPayment(full) {
+  const l = D.loans.find(x => x.id === UI.loanId); let amt = full ? left(l) : parseFloat(($('#payamt').value || '').replace(/[^0-9.]/g, ''));
+  if (!amt || amt <= 0) { $('#e-pay').textContent = 'Enter the amount returned.'; return; }
+  amt = Math.min(amt, left(l));
+  (l.payments = l.payments || []).push({ id: uid(), date: $('#paydate').value || todayStr(), amount: Math.round(amt * 100) / 100 });
+  save(); UI.loanForm = null; toast(left(l) > 0 ? 'Saved. ' + rs(left(l)) + ' still open' : 'Settled'); render();
+}
+function delPayment(pid) { const l = D.loans.find(x => x.id === UI.loanId); l.payments = l.payments.filter(p => p.id !== pid); save(); UI.loanForm = null; render(); }
+function deleteLoan() { if (!confirm('Delete this record?')) return; D.loans = D.loans.filter(x => x.id !== UI.loanId); save(); UI.loanForm = null; toast('Deleted'); go('loans'); }
+
 // ---------- Settings ----------
 function renderSettings() {
   const s = S();
@@ -552,7 +642,7 @@ function renderSettings() {
   <div class="card"><h2 style="margin-top:0">Start over</h2>
     <p class="small muted" style="margin-top:0">Erases every record on this phone. Back up first.</p>
     <button class="danger full" onclick="eraseAll()">Erase everything</button></div>
-  <p class="small muted" style="text-align:center">My Expenses v4. Your data never leaves this phone unless you export it.</p>`;
+  <p class="small muted" style="text-align:center">My Expenses v5. Your data never leaves this phone unless you export it.</p>`;
 }
 function renameItem(list, id) { const it = S()[list].find(x => x.id === id); const v = prompt('New name', it.name);
   if (v && v.trim()) { it.name = v.trim(); save(); render(); } }
