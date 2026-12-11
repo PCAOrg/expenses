@@ -47,6 +47,7 @@ function migrate(d) {
     d.version = 3;
   }
   if (d.version < 4) { d.loans = d.loans || []; d.version = 4; }
+  if (d.version < 5) { d.fixed = d.fixed || []; d.version = 5; }
   return d;
 }
 // Personal names are never stored in the public code. Opening the app once with ?family=Name1,Name2
@@ -101,14 +102,14 @@ function freshData(entities, accounts) {
   add(START.personalExpense, 'personal', 'expense'); add(START.personalIncome, 'personal', 'income');
   add(START.businessExpense, 'business', 'expense'); add(START.businessIncome, 'business', 'income');
   return {
-    app: 'my-expenses', version: 4,
+    app: 'my-expenses', version: 5,
     settings: {
       entities, headers,
       accounts: accounts.map(n => ({ id: uid(), name: n, hidden: false })),
       backupEvery: entities.some(e => e.kind === 'business') ? 7 : 30,
       lastBackup: null, created: todayStr()
     },
-    records: [], loans: [], last: {}
+    records: [], loans: [], fixed: [], last: {}
   };
 }
 
@@ -182,7 +183,7 @@ function toggleOpen(k) { UI.open.has(k) ? UI.open.delete(k) : UI.open.add(k); re
 function render() {
   if (!D) { renderSetup(); $('#nav').innerHTML = ''; return; }
   if (UI.entity !== 'all' && !visEntities().some(e => e.id === UI.entity)) UI.entity = 'all';
-  const views = { loans: renderLoans, loan: renderLoan, home: renderHome, entries: renderEntries, add: renderAdd, report: renderReport, settings: renderSettings };
+  const views = { fixed: renderFixedEdit, loans: renderLoans, loan: renderLoan, home: renderHome, entries: renderEntries, add: renderAdd, report: renderReport, settings: renderSettings };
   (views[UI.view] || renderHome)();
   renderNav();
 }
@@ -218,7 +219,7 @@ function renderSetup() {
   <button class="primary full" onclick="finishSetup()">Start</button>
   <p class="small muted" style="text-align:center;margin-top:18px">Moving from another phone?</p>
   <label class="btn full" style="display:block;text-align:center">Restore from a backup file
-    <input type="file" accept=".json,application/json" style="display:none" onchange="restoreFile(this.files[0])"></label>`;
+    <input type="file" accept=".json,.xlsx,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display:none" onchange="restoreFile(this.files[0])"></label>`;
 }
 function setupAddBiz() { const v = $('#newbiz').value.trim(); if (v) { SETUP.businesses.push(v); renderSetup(); $('#newbiz').focus(); } }
 function setupAddAcc() { const v = $('#newacc').value.trim(); if (v) { SETUP.accounts.push(v); renderSetup(); $('#newacc').focus(); } }
@@ -244,7 +245,7 @@ function renderHome() {
   $('#app').innerHTML = `
   ${monthBar()}${entityChips()}
   ${due ? `<div class="banner">It's time to save a backup. If this phone is lost, your records go with it.<br><button onclick="backupNow()">Back up now</button></div>` : ''}
-  ${loanCard()}
+  ${billsCard()}${loanCard()}
   <div class="grid2">
     <div class="stat"><div class="k">Came in</div><div class="v">${rs(t.in)}</div></div>
     <div class="stat"><div class="k">Left in hand</div><div class="v" style="color:${t.in - t.out < 0 ? 'var(--red)' : 'inherit'}">${rs(t.in - t.out)}</div></div>
@@ -261,6 +262,91 @@ function renderHome() {
 }
 
 // ---------- Add / edit ----------
+// ---------- Fixed payments and bill reminders ----------
+const fixedPaidIn = (fx, month) => D.records.some(r => r.fixedId === fx.id && r.date.slice(0, 7) === month);
+function dueDateFor(fx, month) { if (!fx.day) return null; const [y, m] = month.split('-').map(Number);
+  const last = new Date(y, m, 0).getDate(); return month + '-' + String(Math.min(fx.day, last)).padStart(2, '0'); }
+function billsCard() {
+  const list = (D.fixed || []).filter(x => !x.hidden); if (!list.length) return '';
+  const m = thisMonth();
+  const unpaid = list.filter(x => !fixedPaidIn(x, m) && x.day).map(x => ({ x, d: daysTo(dueDateFor(x, m)) })).filter(o => o.d <= 5).sort((a, b) => a.d - b.d);
+  const paidN = list.filter(x => fixedPaidIn(x, m)).length;
+  return `<div class="card"><div class="row"><b>Bills this month</b><span class="small muted">${paidN} of ${list.length} paid</span></div>
+    ${unpaid.map(o => `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)"><div><div>${esc(o.x.name)}</div>
+      <div class="small ${o.d <= 0 ? 'up' : 'muted'}">${o.d < 0 ? `${-o.d} day${o.d === -1 ? '' : 's'} late` : o.d === 0 ? 'due today' : 'due ' + dayLabel(dueDateFor(o.x, m))}${o.x.amount ? ' · ' + rs(o.x.amount) : ''}</div></div>
+      <button class="primary" style="min-height:38px;padding:6px 14px" onclick="payFixed('${o.x.id}')">Pay</button></div>`).join('')
+      || `<div class="small muted" style="margin-top:6px">Nothing due in the next 5 days.</div>`}</div>`;
+}
+function fixedChips(f) {
+  const kindEnt = f.entityId; const list = (D.fixed || []).filter(x => !x.hidden && (!x.entityId || x.entityId === kindEnt || !multi()));
+  if (!list.length) return '';
+  const m = thisMonth();
+  return `<label class="lbl">Fixed payments: tap to fill</label><div class="chips">${list.map(x =>
+    `<button class="chip ${f.fixedId === x.id ? 'on' : ''}" onclick="useFixed('${x.id}')">${esc(x.name)}${fixedPaidIn(x, m) ? ' ✓' : ''}</button>`).join('')}</div>`;
+}
+function useFixed(id) {
+  const x = D.fixed.find(y => y.id === id), f = UI.form;
+  if (f.fixedId === id) { f.fixedId = null; renderAdd(); return; }
+  Object.assign(f, { fixedId: id, type: 'expense', headerId: x.headerId, subId: x.subId || null, amount: x.amount ? String(x.amount) : '',
+    note: x.name, entityId: x.entityId && ent(x.entityId) ? x.entityId : f.entityId, accountId: x.accountId && acc(x.accountId) ? x.accountId : f.accountId, q: '' });
+  renderAdd(); setTimeout(() => { const a = $('#amt'); if (a) { a.focus(); a.select(); } }, 50);
+}
+function payFixed(id) { go('add'); useFixed(id); }
+function fixedList() {
+  const m = thisMonth();
+  return `${(D.fixed || []).map(x => `<div class="setitem ${x.hidden ? 'hidden' : ''}"><span class="name">${esc(x.name)}
+      <div class="small muted" style="text-decoration:none">${x.amount ? rs(x.amount) : 'amount set on first payment'} · ${x.day ? 'usually the ' + ordinal(x.day) : 'no date set'}${fixedPaidIn(x, m) ? ' · paid this month' : ''}</div></span>
+      <button onclick="UI.fixedId='${x.id}';UI.fixedForm=null;go('fixed')">Edit</button></div>`).join('')}
+    <button class="full" style="margin-top:10px" onclick="UI.fixedId=null;UI.fixedForm=null;go('fixed')">+ Add a fixed payment</button>
+    ${(D.fixed || []).length ? '' : `<button class="full" style="margin-top:8px" onclick="addCommonBills()">Add common bills (rent, electricity, water, internet, mobile)</button>`}`;
+}
+const ordinal = n => n + (n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th');
+function findHS(hName, sName) { const h = S().headers.find(x => x.kind === 'personal' && x.type === 'expense' && x.name === hName);
+  const sb = h && sName ? (h.subs || []).find(x => x.name === sName) : null; return { headerId: h?.id || null, subId: sb?.id || null }; }
+function addCommonBills() {
+  const pe = S().entities.find(e => e.kind === 'personal' && !e.hidden);
+  [['Rent', 'Housing and home', null, null], ['Electricity bill', 'Utilities and communication', 'Electricity', 8],
+   ['Water bill', 'Utilities and communication', 'Water', null], ['Internet bill', 'Utilities and communication', 'Internet', null],
+   ['Mobile packages', 'Utilities and communication', 'Mobile packages', null]].forEach(([name, h, sb, day]) => {
+    const ids = findHS(h, sb); if (!ids.headerId) return;
+    D.fixed.push({ id: uid(), name, ...ids, amount: 0, day, accountId: null, entityId: pe?.id || null, hidden: false }); });
+  save(); render(); toast('Added. Set each one\'s usual date');
+}
+function renderFixedEdit() {
+  const x = UI.fixedId ? D.fixed.find(y => y.id === UI.fixedId) : null;
+  if (!UI.fixedForm) UI.fixedForm = x ? { ...x, amount: x.amount ? String(x.amount) : '', day: x.day ? String(x.day) : '' }
+    : { name: '', headerId: null, subId: null, amount: '', day: '', accountId: S().accounts.find(a => !a.hidden)?.id, entityId: visEntities()[0]?.id };
+  const f = UI.fixedForm; const kind = ent(f.entityId)?.kind || 'personal';
+  const hs = S().headers.filter(h => h.kind === kind && h.type === 'expense' && (!h.hidden || h.id === f.headerId));
+  const subs = (hdr(f.headerId)?.subs || []).filter(y => !y.hidden || y.id === f.subId);
+  $('#app').innerHTML = `<h1>${x ? 'Edit fixed payment' : 'New fixed payment'}</h1>
+  <label class="lbl">Name</label><input value="${esc(f.name)}" placeholder="Electricity bill" oninput="UI.fixedForm.name=this.value"><div class="err" id="e-fn"></div>
+  ${multi() ? `<label class="lbl">For</label><select onchange="UI.fixedForm.entityId=this.value;UI.fixedForm.headerId=null;UI.fixedForm.subId=null;render()">${visEntities().map(e => `<option value="${e.id}" ${e.id === f.entityId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>` : ''}
+  <label class="lbl">Header</label><select onchange="UI.fixedForm.headerId=this.value;UI.fixedForm.subId=null;render()"><option value="">Choose…</option>${hs.map(h => `<option value="${h.id}" ${h.id === f.headerId ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select><div class="err" id="e-fh"></div>
+  ${subs.length ? `<label class="lbl">Detail (optional)</label><select onchange="UI.fixedForm.subId=this.value||null"><option value="">None</option>${subs.map(y => `<option value="${y.id}" ${y.id === f.subId ? 'selected' : ''}>${esc(y.name)}</option>`).join('')}</select>` : ''}
+  <div class="grid2"><div><label class="lbl">Usual amount</label><input inputmode="decimal" value="${esc(f.amount)}" placeholder="Rs 0" oninput="UI.fixedForm.amount=this.value"></div>
+    <div><label class="lbl">Usual date (1–31)</label><input inputmode="numeric" value="${esc(f.day)}" placeholder="8" oninput="UI.fixedForm.day=this.value"><div class="err" id="e-fd"></div></div></div>
+  <p class="small muted">The amount updates itself each time you pay, so next month it fills in last month's amount.</p>
+  <label class="lbl">Usually paid from</label><select onchange="UI.fixedForm.accountId=this.value">${S().accounts.filter(a => !a.hidden).map(a => `<option value="${a.id}" ${a.id === f.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
+  <button class="primary full" style="margin-top:14px" onclick="saveFixed()">Save</button>
+  ${x ? `<button class="full" style="margin-top:10px" onclick="toggleFixedHide()">${x.hidden ? 'Turn back on' : 'Pause (stop reminders)'}</button>
+    <button class="danger full" style="margin-top:10px" onclick="deleteFixed()">Delete</button>` : ''}
+  <button class="full" style="margin-top:10px;border:none;background:none" onclick="UI.fixedForm=null;go('settings')">Back</button>`;
+}
+function saveFixed() {
+  const f = UI.fixedForm; let ok = true; const day = f.day === '' ? null : parseInt(f.day, 10);
+  if (!f.name.trim()) { $('#e-fn').textContent = 'Enter a name.'; ok = false; }
+  if (!f.headerId) { $('#e-fh').textContent = 'Choose a header.'; ok = false; }
+  if (day !== null && (!(day >= 1 && day <= 31))) { $('#e-fd').textContent = 'Use a number from 1 to 31.'; ok = false; }
+  if (!ok) return;
+  const rec = { id: UI.fixedId || uid(), name: f.name.trim(), headerId: f.headerId, subId: f.subId || null,
+    amount: parseFloat(String(f.amount).replace(/[^0-9.]/g, '')) || 0, day, accountId: f.accountId, entityId: f.entityId, hidden: !!f.hidden };
+  const i = D.fixed.findIndex(y => y.id === rec.id); if (i >= 0) D.fixed[i] = rec; else D.fixed.push(rec);
+  save(); UI.fixedForm = null; toast('Saved'); go('settings');
+}
+function toggleFixedHide() { const x = D.fixed.find(y => y.id === UI.fixedId); x.hidden = !x.hidden; save(); UI.fixedForm = null; go('settings'); }
+function deleteFixed() { if (!confirm('Delete this fixed payment? Past entries stay.')) return; D.fixed = D.fixed.filter(y => y.id !== UI.fixedId); save(); UI.fixedForm = null; go('settings'); }
+
 function blankForm() {
   const ents = visEntities();
   const entityId = (UI.entity !== 'all' && UI.entity) || (D.last.entityId && ent(D.last.entityId) && !ent(D.last.entityId).hidden ? D.last.entityId : ents[0]?.id);
@@ -288,6 +374,7 @@ function renderAdd() {
     <button class="chip ${f.type === 'expense' ? 'on' : ''}" onclick="formSet('type','expense')">Expense</button>
     <button class="chip ${f.type === 'income' ? 'on' : ''}" onclick="formSet('type','income')">Income</button>
   </div>
+  ${!UI.editId && f.type === 'expense' ? fixedChips(f) : ''}
   <input class="amount" id="amt" inputmode="decimal" placeholder="Rs 0" value="${esc(f.amount)}" oninput="UI.form.amount=this.value;$('#e-amt').textContent=''">
   <div class="err" id="e-amt"></div>
   ${multi() || (UI.editId && visEntities().length !== S().entities.length) ? `<label class="lbl">For</label><div class="chips">${S().entities.filter(e => !e.hidden || e.id === f.entityId).map(e =>
@@ -354,6 +441,8 @@ async function saveEntry() {
   const rec = { id: UI.editId || uid(), type: f.type, amount: Math.round(amount * 100) / 100, entityId: f.entityId,
     headerId: f.headerId, subId: f.subId || null, accountId: f.accountId, date: f.date || todayStr(), note: f.note.trim(),
     hasReceipt: !!f.receipt || (f.hadReceipt && !f.removeReceipt), updated: new Date().toISOString() };
+  if (f.fixedId && f.type === 'expense') { rec.fixedId = f.fixedId; const fx = (D.fixed || []).find(x => x.id === f.fixedId);
+    if (fx) { fx.amount = rec.amount; fx.accountId = rec.accountId; } }
   try {
     if (f.receipt) await RDB.put(rec.id, f.receipt);
     else if (f.removeReceipt) await RDB.del(rec.id);
@@ -611,6 +700,9 @@ function renderSettings() {
   const hs = s.headers.filter(h => h.kind === UI.setKind && h.type === UI.setType);
   const hasBiz = s.entities.some(e => e.kind === 'business');
   $('#app').innerHTML = `<h1>Settings</h1>
+  <div class="card"><h2 style="margin-top:0">Fixed payments and bill reminders</h2>
+    <p class="small muted" style="margin-top:0">Bills that come every month. They show on Home 5 days before their date, and fill in with one tap when adding.</p>
+    ${fixedList()}</div>
   <div class="card"><h2 style="margin-top:0">What you track</h2>
     ${s.entities.map(e => item(e.name + (e.kind === 'business' ? ' (business)' : ''), e.hidden,
       `<button onclick="renameItem('entities','${e.id}')">Rename</button><button onclick="toggleHide('entities','${e.id}')">${e.hidden ? 'Show' : 'Hide'}</button>`)).join('')}
@@ -631,18 +723,18 @@ function renderSettings() {
     <div class="addrow"><input id="newacc2" placeholder="Name only, no numbers"><button onclick="addAccount()">Add</button></div></div>
   <div class="card"><h2 style="margin-top:0">Backup</h2>
     <p class="small muted" style="margin-top:0">Last backup: ${s.lastBackup ? new Date(s.lastBackup).toLocaleDateString('en-GB') : 'never'}. Save the file to Google Drive or send it to yourself.</p>
-    <label class="check"><input type="checkbox" id="withphotos"> Include receipt photos (bigger file)</label>
+    <label class="check"><input type="checkbox" id="withphotos"> Include receipt photos (makes a bigger file that only this app can open)</label>
     <button class="primary full" onclick="backupNow()">Back up now</button>
     <label class="lbl">Remind me</label>
     <select onchange="S().backupEvery=+this.value;save()">
       <option value="7" ${s.backupEvery === 7 ? 'selected' : ''}>Every week</option>
       <option value="30" ${s.backupEvery === 30 ? 'selected' : ''}>Every month</option></select>
     <label class="btn full" style="display:block;text-align:center;margin-top:12px">Restore from a backup file
-      <input type="file" accept=".json,application/json" style="display:none" onchange="restoreFile(this.files[0])"></label></div>
+      <input type="file" accept=".json,.xlsx,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display:none" onchange="restoreFile(this.files[0])"></label></div>
   <div class="card"><h2 style="margin-top:0">Start over</h2>
     <p class="small muted" style="margin-top:0">Erases every record on this phone. Back up first.</p>
     <button class="danger full" onclick="eraseAll()">Erase everything</button></div>
-  <p class="small muted" style="text-align:center">My Expenses v5. Your data never leaves this phone unless you export it.</p>`;
+  <p class="small muted" style="text-align:center">My Expenses v6. Your data never leaves this phone unless you export it.</p>`;
 }
 function renameItem(list, id) { const it = S()[list].find(x => x.id === id); const v = prompt('New name', it.name);
   if (v && v.trim()) { it.name = v.trim(); save(); render(); } }
@@ -667,12 +759,31 @@ async function backupNow() {
   if (withPhotos) { const all = await RDB.all(); out.receipts = {};
     for (const [k, b] of Object.entries(all)) out.receipts[k] = await new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); }); }
   S().lastBackup = new Date().toISOString(); save();
-  await shareOrDownload(new Blob([JSON.stringify(out)], { type: 'application/json' }), 'MyExpenses-backup-' + todayStr() + '.json');
+  if (withPhotos) { await shareOrDownload(new Blob([JSON.stringify(out)], { type: 'application/json' }), 'MyExpenses-backup-' + todayStr() + '.json'); render(); return; }
+  const wb = XLSX.utils.book_new();
+  const rows = [['Date', 'For', 'In or out', 'Header', 'Detail', 'Note', 'Account', 'Amount (PKR)']];
+  D.records.slice().sort((a, b) => a.date.localeCompare(b.date)).forEach(r => rows.push([r.date, ent(r.entityId)?.name || '', r.type === 'income' ? 'In' : 'Out',
+    hdr(r.headerId)?.name || '', r.subId ? subName(hdr(r.headerId), r.subId) : '', r.note || '', acc(r.accountId)?.name || '', r.amount]));
+  const ws1 = XLSX.utils.aoa_to_sheet(rows); ws1['!cols'] = [{ wch: 12 }, { wch: 14 }, { wch: 9 }, { wch: 28 }, { wch: 26 }, { wch: 28 }, { wch: 18 }, { wch: 14 }];
+  XLSX.utils.book_append_sheet(wb, ws1, 'All entries');
+  const lr = [['Type', 'Person', 'Amount', 'Returned', 'Still open', 'Date', 'Return by', 'Note']];
+  (D.loans || []).forEach(l => lr.push([l.dir === 'lent' ? 'I lent' : 'I borrowed', l.person, l.amount, paid(l), left(l), l.date, l.due || '', l.note || '']));
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(lr), 'Lent and borrowed');
+  const js = JSON.stringify(out), chunks = [['Do not edit this sheet. The app uses it to restore your data.']];
+  for (let i = 0; i < js.length; i += 30000) chunks.push([js.slice(i, i + 30000)]);
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(chunks), 'Restore data');
+  const bin = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  await shareOrDownload(new Blob([bin], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'MyExpenses-backup-' + todayStr() + '.xlsx');
   render();
 }
 async function restoreFile(file) {
   if (!file) return;
-  let data; try { data = JSON.parse(await file.text()); } catch (e) { alert('That file could not be read.'); return; }
+  let data; try {
+    if (/\.xlsx$/i.test(file.name)) { const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' }); const ws = wb.Sheets['Restore data'];
+      if (!ws) throw new Error('no data'); const a = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true });
+      data = JSON.parse(a.slice(1).map(r => r[0] || '').join('')); }
+    else data = JSON.parse(await file.text());
+  } catch (e) { alert('That file could not be read. Use a backup file made by this app.'); return; }
   if (data.app !== 'my-expenses' || !data.settings || !Array.isArray(data.records)) { alert('That is not a My Expenses backup file.'); return; }
   if (D && !confirm('Replace everything on this phone with this backup (' + data.records.length + ' entries)?')) return;
   const receipts = data.receipts || {}; delete data.receipts; delete data.exported;
