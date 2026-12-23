@@ -263,7 +263,13 @@ function renderHome() {
 
 // ---------- Add / edit ----------
 // ---------- Fixed payments and bill reminders ----------
-const fixedPaidIn = (fx, month) => D.records.some(r => r.fixedId === fx.id && r.date.slice(0, 7) === month);
+// A bill counts as paid for the month if: it was paid through its chip, it was marked "Already paid",
+// or an expense was entered by hand under the same header and detail (or with the bill's name as the note).
+const fixedPaidIn = (fx, month) => (fx.marked || []).includes(month) || D.records.some(r => r.date.slice(0, 7) === month && r.type === 'expense' &&
+  (r.fixedId === fx.id || (r.headerId === fx.headerId && ((fx.subId && r.subId === fx.subId) || (r.note || '').trim().toLowerCase() === fx.name.toLowerCase()))));
+function markPaid(id) { const x = D.fixed.find(y => y.id === id), m = thisMonth(); x.marked = (x.marked || []).filter(k => k >= shiftMonth(m, -12));
+  if (!x.marked.includes(m)) x.marked.push(m); save(); render(); toast('Marked as paid for this month'); }
+function unmarkPaid(id) { const x = D.fixed.find(y => y.id === id); x.marked = (x.marked || []).filter(k => k !== thisMonth()); save(); UI.fixedForm = null; render(); toast('Reminder is back on'); }
 function dueDateFor(fx, month) { if (!fx.day) return null; const [y, m] = month.split('-').map(Number);
   const last = new Date(y, m, 0).getDate(); return month + '-' + String(Math.min(fx.day, last)).padStart(2, '0'); }
 function billsCard() {
@@ -274,7 +280,8 @@ function billsCard() {
   return `<div class="card"><div class="row"><b>Bills this month</b><span class="small muted">${paidN} of ${list.length} paid</span></div>
     ${unpaid.map(o => `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)"><div><div>${esc(o.x.name)}</div>
       <div class="small ${o.d <= 0 ? 'up' : 'muted'}">${o.d < 0 ? `${-o.d} day${o.d === -1 ? '' : 's'} late` : o.d === 0 ? 'due today' : 'due ' + dayLabel(dueDateFor(o.x, m))}${o.x.amount ? ' · ' + rs(o.x.amount) : ''}</div></div>
-      <button class="primary" style="min-height:38px;padding:6px 14px" onclick="payFixed('${o.x.id}')">Pay</button></div>`).join('')
+      <span style="display:flex;gap:6px"><button style="min-height:38px;padding:6px 10px;font-size:13px" onclick="markPaid('${o.x.id}')">Already paid</button>
+      <button class="primary" style="min-height:38px;padding:6px 14px" onclick="payFixed('${o.x.id}')">Pay</button></span></div>`).join('')
       || `<div class="small muted" style="margin-top:6px">Nothing due in the next 5 days.</div>`}</div>`;
 }
 function fixedChips(f) {
@@ -329,6 +336,7 @@ function renderFixedEdit() {
   <p class="small muted">The amount updates itself each time you pay, so next month it fills in last month's amount.</p>
   <label class="lbl">Usually paid from</label><select onchange="UI.fixedForm.accountId=this.value">${S().accounts.filter(a => !a.hidden).map(a => `<option value="${a.id}" ${a.id === f.accountId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
   <button class="primary full" style="margin-top:14px" onclick="saveFixed()">Save</button>
+  ${x && (x.marked || []).includes(thisMonth()) ? `<button class="full" style="margin-top:10px" onclick="unmarkPaid('${x.id}')">Undo "already paid" for this month</button>` : ''}
   ${x ? `<button class="full" style="margin-top:10px" onclick="toggleFixedHide()">${x.hidden ? 'Turn back on' : 'Pause (stop reminders)'}</button>
     <button class="danger full" style="margin-top:10px" onclick="deleteFixed()">Delete</button>` : ''}
   <button class="full" style="margin-top:10px;border:none;background:none" onclick="UI.fixedForm=null;go('settings')">Back</button>`;
@@ -340,7 +348,7 @@ function saveFixed() {
   if (day !== null && (!(day >= 1 && day <= 31))) { $('#e-fd').textContent = 'Use a number from 1 to 31.'; ok = false; }
   if (!ok) return;
   const rec = { id: UI.fixedId || uid(), name: f.name.trim(), headerId: f.headerId, subId: f.subId || null,
-    amount: parseFloat(String(f.amount).replace(/[^0-9.]/g, '')) || 0, day, accountId: f.accountId, entityId: f.entityId, hidden: !!f.hidden };
+    amount: parseFloat(String(f.amount).replace(/[^0-9.]/g, '')) || 0, day, accountId: f.accountId, entityId: f.entityId, hidden: !!f.hidden, marked: (x0 => x0 ? x0.marked || [] : [])(D.fixed.find(y => y.id === UI.fixedId)) };
   const i = D.fixed.findIndex(y => y.id === rec.id); if (i >= 0) D.fixed[i] = rec; else D.fixed.push(rec);
   save(); UI.fixedForm = null; toast('Saved'); go('settings');
 }
@@ -734,7 +742,7 @@ function renderSettings() {
   <div class="card"><h2 style="margin-top:0">Start over</h2>
     <p class="small muted" style="margin-top:0">Erases every record on this phone. Back up first.</p>
     <button class="danger full" onclick="eraseAll()">Erase everything</button></div>
-  <p class="small muted" style="text-align:center">My Expenses v6. Your data never leaves this phone unless you export it.</p>`;
+  <p class="small muted" style="text-align:center">My Expenses v7. Your data never leaves this phone unless you export it.</p>`;
 }
 function renameItem(list, id) { const it = S()[list].find(x => x.id === id); const v = prompt('New name', it.name);
   if (v && v.trim()) { it.name = v.trim(); save(); render(); } }
