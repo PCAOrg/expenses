@@ -283,7 +283,7 @@ function dueDateFor(fx, month) { if (!fx.day) return null; const [y, m] = month.
   const last = new Date(y, m, 0).getDate(); return month + '-' + String(Math.min(fx.day, last)).padStart(2, '0'); }
 function billsCard() {
   const list = (D.fixed || []).filter(x => !x.hidden); if (!list.length) return '';
-  const m = thisMonth();
+  const m = thisMonth(); if (UI.month !== m) return ''; // reminders belong to the current month only
   const unpaid = list.filter(x => !fixedPaidIn(x, m) && x.day).map(x => ({ x, d: daysTo(dueDateFor(x, m)) })).filter(o => o.d <= 5).sort((a, b) => a.d - b.d);
   const paidN = list.filter(x => fixedPaidIn(x, m)).length;
   return `<div class="card"><div class="row"><b>Bills this month</b><span class="small muted">${paidN} of ${list.length} paid</span></div>
@@ -754,7 +754,7 @@ function renderSettings() {
   <div class="card"><h2 style="margin-top:0">Start over</h2>
     <p class="small muted" style="margin-top:0">Erases every record on this phone. Back up first.</p>
     <button class="danger full" onclick="eraseAll()">Erase everything</button></div>
-  <p class="small muted" style="text-align:center">My Expenses v8. Your data never leaves this phone unless you export it.</p>`;
+  <p class="small muted" style="text-align:center">My Expenses v9. Your data never leaves this phone unless you export it.</p>`;
 }
 function renameItem(list, id) { const it = S()[list].find(x => x.id === id); const v = prompt('New name', it.name);
   if (v && v.trim()) { it.name = v.trim(); save(); render(); } }
