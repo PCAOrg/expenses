@@ -69,7 +69,15 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const todayStr = () => new Date().toLocaleDateString('en-CA');
 const thisMonth = () => todayStr().slice(0, 7);
-const rs = n => 'Rs ' + Math.round(n || 0).toLocaleString('en-PK');
+// Privacy: amounts on screen are hidden until the eye button is tapped (exports are not affected).
+let SHOWN = false;
+const rs = n => SHOWN ? 'Rs ' + Math.round(n || 0).toLocaleString('en-PK') : 'Rs •••••';
+const EYE = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.6 10.6 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+const eyeBtn = () => `<button class="iconbtn" aria-label="${SHOWN ? 'Hide amounts' : 'Show amounts'}" onclick="toggleShown()">${SHOWN ? EYE : EYE_OFF}</button>`;
+function toggleShown() { SHOWN = !SHOWN; render(); }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && D && D.settings.hideOnOpen !== false && SHOWN) { SHOWN = false; render(); } });
 function shiftMonth(m, d) { let [y, mo] = m.split('-').map(Number); mo += d;
   while (mo < 1) { mo += 12; y--; } while (mo > 12) { mo -= 12; y++; }
   return y + '-' + String(mo).padStart(2, '0'); }
@@ -91,6 +99,7 @@ function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.ad
 
 // ---------- Data storage ----------
 let D = migrate(load()); if (D) localStorage.setItem(KEY, JSON.stringify(D));
+SHOWN = !!(D && D.settings.hideOnOpen === false);
 function load() {
   try { const raw = localStorage.getItem(KEY); if (raw) return JSON.parse(raw); } catch (e) { }
   return null;
@@ -192,7 +201,7 @@ function renderNav() {
   $('#nav').innerHTML = b('home', '⌂', 'Home') + b('entries', '☰', 'Entries') + b('add', '+', 'Add', 'add') + b('report', '▤', 'Report') + b('settings', '⚙', 'Settings');
 }
 const monthBar = () => `<div class="monthbar"><button class="iconbtn" aria-label="Previous month" onclick="setMonth(-1)">‹</button>
-  <b>${monthLabel(UI.month)}</b><button class="iconbtn" aria-label="Next month" onclick="setMonth(1)">›</button></div>`;
+  <span style="display:flex;align-items:center;gap:8px"><b>${monthLabel(UI.month)}</b>${eyeBtn()}</span><button class="iconbtn" aria-label="Next month" onclick="setMonth(1)">›</button></div>`;
 const entityChips = () => !multi() ? '' : `<div class="chips">${['all', ...visEntities().map(e => e.id)].map(id =>
   `<button class="chip ${UI.entity === id ? 'on' : ''}" onclick="setEntity('${id}')">${id === 'all' ? 'All' : esc(ent(id).name)}</button>`).join('')}</div>`;
 
@@ -642,7 +651,7 @@ function renderLoans() {
     <div class="small muted">${dir === 'lent' ? 'Given' : 'Taken'} ${dayLabel(l.date)}${l.note ? ' · ' + esc(l.note) : ''}</div>
     <div class="small">${left(l) > 0 ? dueText(l) : '<span class="down">settled</span>'}</div></div>
     <div style="text-align:right"><div class="amt-out">${rs(left(l) > 0 ? left(l) : l.amount)}</div>${paid(l) > 0 && left(l) > 0 ? `<div class="small muted">of ${rs(l.amount)}</div>` : ''}</div></div>`;
-  $('#app').innerHTML = `<h1>Lent and borrowed</h1>
+  $('#app').innerHTML = `<div class="row"><h1>Lent and borrowed</h1>${eyeBtn()}</div>
   <p class="small muted" style="margin-top:-6px">A reminder list only. It doesn't change your monthly totals.</p>
   <div class="chips"><button class="chip ${dir === 'lent' ? 'on' : ''}" onclick="UI.loanTab='lent';render()">Owed to me</button>
     <button class="chip ${dir === 'borrowed' ? 'on' : ''}" onclick="UI.loanTab='borrowed';render()">I owe</button></div>
@@ -661,7 +670,7 @@ function renderLoan() {
   ${l ? `<div class="grid2" style="margin-bottom:12px"><div class="stat"><div class="k">${isLent ? 'Still owed to you' : 'Still to pay'}</div><div class="v">${rs(left(l))}</div></div>
     <div class="stat"><div class="k">${isLent ? 'Returned so far' : 'Paid so far'}</div><div class="v">${rs(paid(l))}</div></div></div>
     ${left(l) > 0 ? `<div class="card"><b>${isLent ? 'They returned some money' : 'I paid some back'}</b>
-      <div class="grid2" style="margin-top:8px"><input id="payamt" inputmode="decimal" placeholder="Rs ${Math.round(left(l)).toLocaleString('en-PK')}"><input id="paydate" type="date" value="${todayStr()}"></div>
+      <div class="grid2" style="margin-top:8px"><input id="payamt" inputmode="decimal" placeholder="${SHOWN ? 'Rs ' + Math.round(left(l)).toLocaleString('en-PK') : 'Amount'}"><input id="paydate" type="date" value="${todayStr()}"></div>
       <div class="err" id="e-pay"></div>
       <div class="grid2" style="margin-top:8px"><button onclick="addPayment(false)">Save amount</button><button class="primary" onclick="addPayment(true)">Fully returned</button></div></div>` : ''}
     ${(l.payments || []).length ? `<div class="card list"><div class="small muted">History</div>${l.payments.map(p => `<div class="item"><span>${dayLabel(p.date)}</span><span><span class="amt-in">${rs(p.amount)}</span>
@@ -729,6 +738,9 @@ function renderSettings() {
   <div class="card"><h2 style="margin-top:0">Payment accounts</h2>
     ${s.accounts.map(a => item(a.name, a.hidden, `<button onclick="renameItem('accounts','${a.id}')">Rename</button><button onclick="toggleHide('accounts','${a.id}')">${a.hidden ? 'Show' : 'Hide'}</button>`)).join('')}
     <div class="addrow"><input id="newacc2" placeholder="Name only, no numbers"><button onclick="addAccount()">Add</button></div></div>
+  <div class="card"><h2 style="margin-top:0">Privacy</h2>
+    <label class="check"><input type="checkbox" ${s.hideOnOpen !== false ? 'checked' : ''} onchange="S().hideOnOpen=this.checked;save()"> Hide amounts each time the app opens</label>
+    <p class="small muted" style="margin:0">Tap the eye next to the month to show or hide amounts. They hide again when you leave the app. PDF and Excel files always show the real amounts.</p></div>
   <div class="card"><h2 style="margin-top:0">Backup</h2>
     <p class="small muted" style="margin-top:0">Last backup: ${s.lastBackup ? new Date(s.lastBackup).toLocaleDateString('en-GB') : 'never'}. Save the file to Google Drive or send it to yourself.</p>
     <label class="check"><input type="checkbox" id="withphotos"> Include receipt photos (makes a bigger file that only this app can open)</label>
@@ -742,7 +754,7 @@ function renderSettings() {
   <div class="card"><h2 style="margin-top:0">Start over</h2>
     <p class="small muted" style="margin-top:0">Erases every record on this phone. Back up first.</p>
     <button class="danger full" onclick="eraseAll()">Erase everything</button></div>
-  <p class="small muted" style="text-align:center">My Expenses v7. Your data never leaves this phone unless you export it.</p>`;
+  <p class="small muted" style="text-align:center">My Expenses v8. Your data never leaves this phone unless you export it.</p>`;
 }
 function renameItem(list, id) { const it = S()[list].find(x => x.id === id); const v = prompt('New name', it.name);
   if (v && v.trim()) { it.name = v.trim(); save(); render(); } }
